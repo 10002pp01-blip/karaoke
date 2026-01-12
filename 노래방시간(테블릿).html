@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<title>노래방 시간 알람</title>
+
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+
+<style>
+html, body {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+body {
+  background: #000;
+  color: #fff;
+  font-family: sans-serif;
+}
+
+h1 {
+  text-align: center;
+  font-size: 28px;
+  margin: 8px 0;
+  font-weight: bold;
+}
+
+/* ===== 방 그리드 ===== */
+#rooms {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: repeat(3, 1fr);
+  gap: 12px;
+  height: calc(100% - 56px);
+  padding: 12px;
+  box-sizing: border-box;
+}
+
+.room {
+  border: 4px solid #333;
+  border-radius: 20px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  background: #111;
+}
+
+/* ===== 텍스트 ===== */
+.room h3 {
+  margin: 0;
+  text-align: center;
+  font-size: 26px;
+}
+
+.time {
+  text-align: center;
+  font-size: 38px;
+  font-weight: bold;
+}
+
+/* 시작시간 표시 */
+.starttime {
+  text-align: center;
+  font-size: 22px;
+  background: #222;
+  border-radius: 12px;
+  padding: 6px;
+  margin: 4px 0;
+}
+
+/* ===== 버튼 ===== */
+.buttons {
+  display: flex;
+  gap: 10px;
+}
+
+button {
+  flex: 1;
+  font-size: 22px;
+  padding: 14px;
+  border-radius: 16px;
+  border: none;
+  font-weight: bold;
+}
+
+.start  { background: #ff9800; color:#000; }
+.extend { background: #4caf50; }
+.cancel { background: #f44336; }
+
+/* ===== 시간 선택기 ===== */
+#timePicker {
+  display:none;
+  position:fixed;
+  inset:0;
+  background:#000c;
+}
+
+#pickerBox {
+  background:#222;
+  margin:10% auto;
+  width:420px;
+  padding:20px;
+  border-radius:20px;
+  text-align:center;
+}
+
+#pickerBox select {
+  font-size:40px;
+  padding:10px;
+}
+
+#pickerBox button {
+  font-size:28px;
+  padding:14px;
+  margin:10px;
+}
+</style>
+</head>
+
+<body>
+
+<h1>지앤미술관</h1>
+<div id="rooms"></div>
+
+<!-- 시간 선택 패널 -->
+<div id="timePicker">
+  <div id="pickerBox">
+    <div>
+      <select id="pickHour"></select> :
+      <select id="pickMin"></select>
+    </div>
+    <br>
+    <button onclick="applyTime()">적용</button>
+    <button onclick="closePicker()">취소</button>
+  </div>
+</div>
+
+<script>
+/* ================= 화면 유지 ================= */
+let wakeLock = null;
+async function keepScreenOn() {
+  try { wakeLock = await navigator.wakeLock.request('screen'); } catch {}
+}
+document.addEventListener('touchstart', keepScreenOn, { once:true });
+
+/* ================= 설정 ================= */
+const ROOM_COUNT  = 9;
+const BASE_TIME   = 120 * 60 * 1000;
+const WARN_BEFORE = 10  * 60 * 1000;
+const EXTEND_TIME = 60  * 60 * 1000;
+
+const rooms = {};
+let editingRoom = null;
+
+/* ================= 음성 ================= */
+function speak(text){
+  const msg = new SpeechSynthesisUtterance(text);
+  msg.lang = "ko-KR";
+  window.speechSynthesis.cancel();
+  window.speechSynthesis.speak(msg);
+}
+
+/* ================= 시간 ================= */
+function format(ms){
+  if(ms<0) ms=0;
+  const t=Math.floor(ms/1000);
+  const h=Math.floor(t/3600);
+  const m=Math.floor((t%3600)/60);
+  const s=t%60;
+  return `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;
+}
+
+/* ================= 방 제어 ================= */
+function startRoom(n,startTime=null){
+  cancelRoom(n,false);
+  const now=Date.now();
+  const st=startTime ?? now;
+  rooms[n]={
+    startTime:st,
+    endTime:st+BASE_TIME,
+    warned:false,
+    timer:setInterval(()=>updateRoom(n),1000)
+  };
+  updateStartLabel(n,st);
+  speak(`${n}번룸이 시작되었습니다`);
+}
+
+function extendRoom(n){
+  if(!rooms[n])return;
+  rooms[n].endTime+=EXTEND_TIME;
+  speak(`${n}번룸 1시간 연장되었습니다`);
+}
+
+function cancelRoom(n,voice=true){
+  if(!rooms[n])return;
+  clearInterval(rooms[n].timer);
+  delete rooms[n];
+  document.getElementById(`time${n}`).textContent="대기";
+  document.getElementById(`start${n}`).textContent="시작시간 --:--";
+  if(voice) speak(`${n}번룸이 취소되었습니다`);
+}
+
+function updateRoom(n){
+  const r=rooms[n];
+  if(!r)return;
+  const remain=r.endTime-Date.now();
+  document.getElementById(`time${n}`).textContent=format(remain);
+  if(!r.warned && remain<=WARN_BEFORE){
+    r.warned=true;
+    speak(`${n}번룸 마감 10분 전입니다`);
+  }
+  if(remain<=0){
+    speak(`${n}번룸 시간이 종료되었습니다`);
+    cancelRoom(n,false);
+  }
+}
+
+/* ================= 시작시간 수정 ================= */
+function openTimePicker(n){
+  editingRoom=n;
+  document.getElementById("timePicker").style.display="block";
+}
+function closePicker(){
+  document.getElementById("timePicker").style.display="none";
+}
+function applyTime(){
+  const h12=parseInt(pickHour.value);
+  const m=parseInt(pickMin.value);
+  const now=new Date();
+  let h24=h12%12;
+  let d=new Date(now.getFullYear(),now.getMonth(),now.getDate(),h24,m,0);
+  if(d.getTime()>now.getTime()) d.setHours(d.getHours()-12);
+  startRoom(editingRoom,d.getTime());
+  closePicker();
+}
+function updateStartLabel(n,ts){
+  const d=new Date(ts);
+  let h=d.getHours()%12; if(h===0)h=12;
+  const m=d.getMinutes();
+  document.getElementById(`start${n}`).textContent=
+    `시작시간 ${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}`;
+}
+
+/* ================= UI 생성 ================= */
+const roomsDiv=document.getElementById("rooms");
+for(let i=1;i<=ROOM_COUNT;i++){
+  const div=document.createElement("div");
+  div.className="room";
+  div.innerHTML=`
+    <h3>${i}번</h3>
+    <div class="time" id="time${i}">대기</div>
+    <div class="starttime" id="start${i}" onclick="openTimePicker(${i})">시작시간 --:--</div>
+    <div class="buttons">
+      <button class="start" onclick="startRoom(${i})">시작</button>
+      <button class="extend" onclick="extendRoom(${i})">+1h</button>
+      <button class="cancel" onclick="cancelRoom(${i})">취소</button>
+    </div>
+  `;
+  roomsDiv.appendChild(div);
+}
+
+/* 시간 선택 옵션 */
+for(let i=1;i<=12;i++) pickHour.innerHTML+=`<option>${i}</option>`;
+for(let i=0;i<60;i++) pickMin.innerHTML+=`<option>${String(i).padStart(2,'0')}</option>`;
+</script>
+
+</body>
+</html>
